@@ -554,7 +554,90 @@
 
     const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw31hh0gHncua1tE17UNgBcJEt-f4GdKs99BLYXsF0xgb2Qr63NLyJbbxzuZVzKUJbj/exec";
     const isGAS = typeof google !== "undefined" && google.script && google.script.run;
+    const hasRemoteUrl = Boolean(GAS_WEB_APP_URL && GAS_WEB_APP_URL.startsWith("https://script.google.com/macros/s/"));
     const SESSION_STORAGE_KEY = "celenganku_active_user_session_v1";
+
+    /**
+     * Memanggil fungsi backend Google Apps Script:
+     * - Jika di dalam lingkungan GAS, pakai google.script.run.
+     * - Jika dibuka di luar iframe GAS namun GAS_WEB_APP_URL sudah diisi, kirim POST ke Web App.
+     * - Jika tidak keduanya, jalankan callback simulasi lokal.
+     */
+    function callBackend(fnName, argsArray, onSuccess, onError, mockFallback) {
+      if (isGAS) {
+        let runner = google.script.run
+          .withSuccessHandler((res) => {
+            if (res && res.status === "error") {
+              console.warn("GAS returned error:", res.message);
+            }
+            if (typeof onSuccess === "function") onSuccess(res);
+          })
+          .withFailureHandler((err) => {
+            const msg = err && err.message ? err.message : String(err);
+            if (typeof onError === "function") onError(new Error(msg));
+          });
+        runner[fnName].apply(runner, argsArray || []);
+        return;
+      }
+
+      if (hasRemoteUrl) {
+        const bodyMap = {
+          registerUser: () => ({ action: "registerUser", data: argsArray[0] || {} }),
+          loginUser: () => ({ action: "loginUser", data: argsArray[0] || {} }),
+          getDashboardData: () => ({ action: "getDashboardData", activeUserId: argsArray[0] }),
+          verifyAdminPin: () => ({ action: "verifyAdminPin", pin: argsArray[0] }),
+          tambahTransaksi: () => ({ action: "tambahTransaksi", data: argsArray[0] || {} }),
+          updatePengaturanAdmin: () => ({ action: "updatePengaturanAdmin", data: argsArray[0] || {} }),
+          hapusTransaksi: () => ({ action: "hapusTransaksi", idTransaksi: argsArray[0] })
+        };
+        const payload = bodyMap[fnName] ? bodyMap[fnName]() : { action: fnName, args: argsArray };
+        const cbName = "celenganku_cb_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+        const scriptEl = document.createElement("script");
+        let isSettled = false;
+
+        const cleanup = () => {
+          clearTimeout(timeoutId);
+          try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+          if (scriptEl.parentNode) {
+            scriptEl.parentNode.removeChild(scriptEl);
+          }
+        };
+
+        const timeoutId = setTimeout(() => {
+          if (isSettled) return;
+          isSettled = true;
+          cleanup();
+          if (typeof onError === "function") {
+            onError(new Error("Koneksi ke Web App timeout. Pastikan Web App sudah di-Deploy dengan 'Who has access: Anyone'."));
+          }
+        }, 15000);
+
+        window[cbName] = (res) => {
+          if (isSettled) return;
+          isSettled = true;
+          cleanup();
+          if (typeof onSuccess === "function") onSuccess(res);
+        };
+
+        scriptEl.onerror = () => {
+          if (isSettled) return;
+          isSettled = true;
+          cleanup();
+          if (typeof onError === "function") {
+            onError(new Error("Gagal memuat respon Web App. Cek izin akses 'Who has access: Anyone' dan deploy ulang Web App."));
+          }
+        };
+
+        const sep = GAS_WEB_APP_URL.indexOf("?") === -1 ? "?" : "&";
+        scriptEl.src = `${GAS_WEB_APP_URL}${sep}callback=${encodeURIComponent(cbName)}&payload=${encodeURIComponent(JSON.stringify(payload))}`;
+        document.body.appendChild(scriptEl);
+        return;
+      }
+
+      if (typeof mockFallback === "function") {
+        mockFallback();
+      }
+    }
 
     let appState = {
       userId: null,
@@ -574,13 +657,11 @@
     const mockDB = {
       pin: "123456",
       users: [
-        { userId: "USR-001", nama: "Budi Santoso", username: "budi" },
-        { userId: "USR-002", nama: "Siti Rahmawati", username: "siti" }
+        { userId: "USR-001", nama: "Budi Santoso", username: "budi" }
       ],
       riwayat: [
         { id: "TRX-101", userId: "USR-001", tanggal: "10 Des 2026, 09:00", tipe: "SETOR", nominal: 500000, keterangan: "Saldo Awal Tabungan", saldoSaatItu: 500000 },
-        { id: "TRX-102", userId: "USR-001", tanggal: "10 Des 2026, 14:30", tipe: "SETOR", nominal: 150000, keterangan: "Setoran Mingguan", saldoSaatItu: 650000 },
-        { id: "TRX-103", userId: "USR-002", tanggal: "10 Des 2026, 11:15", tipe: "SETOR", nominal: 300000, keterangan: "Tabungan Awal Siti", saldoSaatItu: 300000 }
+        { id: "TRX-102", userId: "USR-001", tanggal: "10 Des 2026, 14:30", tipe: "SETOR", nominal: 150000, keterangan: "Setoran Mingguan", saldoSaatItu: 650000 }
       ]
     };
 
@@ -695,50 +776,51 @@
       btn.disabled = true;
       btn.innerHTML = `<span>Memeriksa akun...</span>`;
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="log-in" class="w-4 h-4"></i><span>Masuk ke Tabungan</span>`;
-            lucide.createIcons();
-            if (res.status === "success") {
-              saveSession(res.user);
-              appState.userId = res.user.userId;
-              appState.namaPemilik = res.user.nama;
-              appState.username = res.user.username;
-              showMainAppLayout();
-              document.getElementById("form-login").reset();
-              showToast("Selamat datang kembali, " + res.user.nama + "!", "success");
-              fetchData();
-            } else {
-              showToast(res.message || "Gagal login.", "error");
-            }
-          })
-          .withFailureHandler((err) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="log-in" class="w-4 h-4"></i><span>Masuk ke Tabungan</span>`;
-            lucide.createIcons();
-            showToast("Error: " + err.message, "error");
-          })
-          .loginUser({ username });
-      } else {
+      const resetBtn = () => {
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="log-in" class="w-4 h-4"></i><span>Masuk ke Tabungan</span>`;
         lucide.createIcons();
-        const found = mockDB.users.find(u => u.username.toLowerCase() === username.toLowerCase());
-        if (found) {
-          saveSession(found);
-          appState.userId = found.userId;
-          appState.namaPemilik = found.nama;
-          appState.username = found.username;
-          showMainAppLayout();
-          document.getElementById("form-login").reset();
-          showToast("Login berhasil (Mode Simulasi)", "success");
-          fetchData();
-        } else {
-          showToast("Username tidak ditemukan! Coba 'budi' atau 'siti', atau daftar akun baru.", "error");
+      };
+
+      callBackend(
+        "loginUser",
+        [{ username }],
+        (res) => {
+          resetBtn();
+          if (res && res.status === "success") {
+            saveSession(res.user);
+            appState.userId = res.user.userId;
+            appState.namaPemilik = res.user.nama;
+            appState.username = res.user.username;
+            showMainAppLayout();
+            document.getElementById("form-login").reset();
+            showToast("Selamat datang kembali, " + res.user.nama + "!", "success");
+            fetchData();
+          } else {
+            showToast((res && res.message) || "Gagal login.", "error");
+          }
+        },
+        (err) => {
+          resetBtn();
+          showToast("Error: " + err.message, "error");
+        },
+        () => {
+          resetBtn();
+          const found = mockDB.users.find(u => u.username.toLowerCase() === username.toLowerCase());
+          if (found) {
+            saveSession(found);
+            appState.userId = found.userId;
+            appState.namaPemilik = found.nama;
+            appState.username = found.username;
+            showMainAppLayout();
+            document.getElementById("form-login").reset();
+            showToast("Login berhasil (Mode Simulasi)", "success");
+            fetchData();
+          } else {
+            showToast("Username tidak ditemukan! Coba 'budi', atau daftar akun baru.", "error");
+          }
         }
-      }
+      );
     }
 
     function handleRegisterSubmit(e) {
@@ -753,56 +835,57 @@
       btn.disabled = true;
       btn.innerHTML = `<span>Mendaftarkan akun...</span>`;
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="user-plus" class="w-4 h-4"></i><span>Daftar & Mulai Menabung</span>`;
-            lucide.createIcons();
-            if (res.status === "success") {
-              saveSession(res.user);
-              appState.userId = res.user.userId;
-              appState.namaPemilik = res.user.nama;
-              appState.username = res.user.username;
-              isUsernameManuallyEdited = false;
-              showMainAppLayout();
-              document.getElementById("form-register").reset();
-              showToast(res.message + " Username kamu: @" + res.user.username, "success");
-              fetchData();
-            } else {
-              showToast(res.message || "Gagal mendaftar.", "error");
-            }
-          })
-          .withFailureHandler((err) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="user-plus" class="w-4 h-4"></i><span>Daftar & Mulai Menabung</span>`;
-            lucide.createIcons();
-            showToast("Error: " + err.message, "error");
-          })
-          .registerUser({ nama, username });
-      } else {
+      const resetBtn = () => {
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="user-plus" class="w-4 h-4"></i><span>Daftar & Mulai Menabung</span>`;
         lucide.createIcons();
-        if (mockDB.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
-          username = buildSuggestedUsername(nama, true);
+      };
+
+      callBackend(
+        "registerUser",
+        [{ nama, username }],
+        (res) => {
+          resetBtn();
+          if (res && res.status === "success") {
+            saveSession(res.user);
+            appState.userId = res.user.userId;
+            appState.namaPemilik = res.user.nama;
+            appState.username = res.user.username;
+            isUsernameManuallyEdited = false;
+            showMainAppLayout();
+            document.getElementById("form-register").reset();
+            showToast(res.message + " Username kamu: @" + res.user.username, "success");
+            fetchData();
+          } else {
+            showToast((res && res.message) || "Gagal mendaftar.", "error");
+          }
+        },
+        (err) => {
+          resetBtn();
+          showToast("Error koneksi ke Sheet: " + err.message, "error");
+        },
+        () => {
+          resetBtn();
+          if (mockDB.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
+            username = buildSuggestedUsername(nama, true);
+          }
+          const newUser = {
+            userId: "USR-" + Math.floor(1000 + Math.random() * 9000),
+            nama,
+            username
+          };
+          mockDB.users.push(newUser);
+          saveSession(newUser);
+          appState.userId = newUser.userId;
+          appState.namaPemilik = newUser.nama;
+          appState.username = newUser.username;
+          isUsernameManuallyEdited = false;
+          showMainAppLayout();
+          document.getElementById("form-register").reset();
+          showToast("Akun dibuat! Username kamu: @" + newUser.username, "success");
+          fetchData();
         }
-        const newUser = {
-          userId: "USR-" + Math.floor(1000 + Math.random() * 9000),
-          nama,
-          username
-        };
-        mockDB.users.push(newUser);
-        saveSession(newUser);
-        appState.userId = newUser.userId;
-        appState.namaPemilik = newUser.nama;
-        appState.username = newUser.username;
-        isUsernameManuallyEdited = false;
-        showMainAppLayout();
-        document.getElementById("form-register").reset();
-        showToast("Akun dibuat! Username kamu: @" + newUser.username, "success");
-        fetchData();
-      }
+      );
     }
 
     function logoutUser() {
@@ -844,67 +927,68 @@
         return;
       }
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            if (res.status === "success") {
-              updateUIWithData(res.data);
-            } else if (res.status === "unauthorized") {
-              clearSession();
-              showAuthScreen('login');
-            } else {
-              showToast(res.message || "Gagal memuat data dari Google Sheet.", "error");
-            }
-          })
-          .withFailureHandler((err) => {
-            showToast("Gagal terhubung ke server: " + err.message, "error");
-          })
-          .getDashboardData(appState.userId);
-      } else {
-        const currentUser = mockDB.users.find(u => u.userId === appState.userId);
-        if (!currentUser) {
-          clearSession();
-          showAuthScreen('login');
-          return;
-        }
+      callBackend(
+        "getDashboardData",
+        [appState.userId],
+        (res) => {
+          if (res && res.status === "success") {
+            updateUIWithData(res.data);
+          } else if (res && res.status === "unauthorized") {
+            clearSession();
+            showAuthScreen('login');
+          } else {
+            showToast((res && res.message) || "Gagal memuat data dari Google Sheet.", "error");
+          }
+        },
+        (err) => {
+          showToast("Gagal terhubung ke server: " + err.message, "error");
+        },
+        () => {
+          const currentUser = mockDB.users.find(u => u.userId === appState.userId);
+          if (!currentUser) {
+            clearSession();
+            showAuthScreen('login');
+            return;
+          }
 
-        const calcForUser = (uid) => {
-          let saldo = 0, setor = 0, tarik = 0, countSetor = 0;
-          const userTrx = mockDB.riwayat.filter(r => r.userId === uid);
-          const reversed = [...userTrx].reverse();
-          reversed.forEach(item => {
-            if (item.tipe === "SETOR") { saldo += item.nominal; setor += item.nominal; countSetor++; }
-            else if (item.tipe === "TARIK") { saldo -= item.nominal; tarik += item.nominal; }
-            else if (item.tipe === "KOREKSI") { saldo = item.nominal; }
-            item.saldoSaatItu = saldo;
-          });
-          return {
-            totalSaldo: saldo,
-            totalSetor: setor,
-            totalTarik: tarik,
-            jumlahSetorCount: countSetor,
-            riwayat: reversed.reverse()
+          const calcForUser = (uid) => {
+            let saldo = 0, setor = 0, tarik = 0, countSetor = 0;
+            const userTrx = mockDB.riwayat.filter(r => r.userId === uid);
+            const reversed = [...userTrx].reverse();
+            reversed.forEach(item => {
+              if (item.tipe === "SETOR") { saldo += item.nominal; setor += item.nominal; countSetor++; }
+              else if (item.tipe === "TARIK") { saldo -= item.nominal; tarik += item.nominal; }
+              else if (item.tipe === "KOREKSI") { saldo = item.nominal; }
+              item.saldoSaatItu = saldo;
+            });
+            return {
+              totalSaldo: saldo,
+              totalSetor: setor,
+              totalTarik: tarik,
+              jumlahSetorCount: countSetor,
+              riwayat: reversed.reverse()
+            };
           };
-        };
 
-        const activeFin = calcForUser(currentUser.userId);
-        const allUsersWithSaldo = mockDB.users.map(u => ({
-          userId: u.userId,
-          nama: u.nama,
-          username: u.username,
-          totalSaldo: calcForUser(u.userId).totalSaldo
-        }));
+          const activeFin = calcForUser(currentUser.userId);
+          const allUsersWithSaldo = mockDB.users.map(u => ({
+            userId: u.userId,
+            nama: u.nama,
+            username: u.username,
+            totalSaldo: calcForUser(u.userId).totalSaldo
+          }));
 
-        setTimeout(() => {
-          updateUIWithData({
-            userId: currentUser.userId,
-            namaPemilik: currentUser.nama,
-            username: currentUser.username,
-            ...activeFin,
-            allUsers: allUsersWithSaldo
-          });
-        }, 200);
-      }
+          setTimeout(() => {
+            updateUIWithData({
+              userId: currentUser.userId,
+              namaPemilik: currentUser.nama,
+              username: currentUser.username,
+              ...activeFin,
+              allUsers: allUsersWithSaldo
+            });
+          }, 200);
+        }
+      );
     }
 
     function updateUIWithData(data) {
@@ -1212,38 +1296,39 @@
       btn.disabled = true;
       btn.textContent = "Memeriksa...";
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            btn.disabled = false;
-            btn.textContent = "Masuk";
-            if (res.valid) {
-              appState.isAdminAuthenticated = true;
-              closePinModal();
-              switchTab('admin');
-              showToast("Selamat datang di Panel Admin!", "success");
-            } else {
-              showToast(res.message || "PIN salah!", "error");
-            }
-          })
-          .withFailureHandler((err) => {
-            btn.disabled = false;
-            btn.textContent = "Masuk";
-            showToast("Error: " + err.message, "error");
-          })
-          .verifyAdminPin(pin);
-      } else {
-        btn.disabled = false;
-        btn.textContent = "Masuk";
-        if (pin === mockDB.pin) {
-          appState.isAdminAuthenticated = true;
-          closePinModal();
-          switchTab('admin');
-          showToast("Login Admin berhasil (Mode Simulasi)", "success");
-        } else {
-          showToast("PIN salah! Coba 123456", "error");
+      callBackend(
+        "verifyAdminPin",
+        [pin],
+        (res) => {
+          btn.disabled = false;
+          btn.textContent = "Masuk";
+          if (res && res.valid) {
+            appState.isAdminAuthenticated = true;
+            closePinModal();
+            switchTab('admin');
+            showToast("Selamat datang di Panel Admin!", "success");
+          } else {
+            showToast((res && res.message) || "PIN salah!", "error");
+          }
+        },
+        (err) => {
+          btn.disabled = false;
+          btn.textContent = "Masuk";
+          showToast("Error: " + err.message, "error");
+        },
+        () => {
+          btn.disabled = false;
+          btn.textContent = "Masuk";
+          if (pin === mockDB.pin) {
+            appState.isAdminAuthenticated = true;
+            closePinModal();
+            switchTab('admin');
+            showToast("Login Admin berhasil (Mode Simulasi)", "success");
+          } else {
+            showToast("PIN salah! Coba 123456", "error");
+          }
         }
-      }
+      );
     }
 
     function logoutAdmin() {
@@ -1277,56 +1362,55 @@
       btn.disabled = true;
       btn.innerHTML = `<span>Menyimpan ke Sheet...</span>`;
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="save" class="w-4 h-4"></i><span>Simpan ke Google Sheet</span>`;
-            lucide.createIcons();
-
-            if (res.status === "success") {
-              showToast(res.message, "success");
-              document.getElementById("input-nominal").value = "";
-              document.getElementById("input-keterangan").value = "";
-              if (tipe === "SETOR") triggerConfetti();
-              fetchData();
-            } else {
-              showToast(res.message, "error");
-            }
-          })
-          .withFailureHandler((err) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="save" class="w-4 h-4"></i><span>Simpan ke Google Sheet</span>`;
-            lucide.createIcons();
-            showToast("Gagal menyimpan: " + err.message, "error");
-          })
-          .tambahTransaksi({ targetUserId, tipe, nominal, keterangan });
-      } else {
+      const resetBtn = () => {
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="save" class="w-4 h-4"></i><span>Simpan ke Google Sheet</span>`;
         lucide.createIcons();
+      };
 
-        const targetUserObj = (appState.allUsers || []).find(u => u.userId === targetUserId);
-        const currentTargetSaldo = targetUserObj ? targetUserObj.totalSaldo : 0;
+      callBackend(
+        "tambahTransaksi",
+        [{ targetUserId, tipe, nominal, keterangan }],
+        (res) => {
+          resetBtn();
+          if (res && res.status === "success") {
+            showToast(res.message, "success");
+            document.getElementById("input-nominal").value = "";
+            document.getElementById("input-keterangan").value = "";
+            if (tipe === "SETOR") triggerConfetti();
+            fetchData();
+          } else {
+            showToast((res && res.message) || "Gagal mencatat transaksi.", "error");
+          }
+        },
+        (err) => {
+          resetBtn();
+          showToast("Gagal menyimpan: " + err.message, "error");
+        },
+        () => {
+          resetBtn();
+          const targetUserObj = (appState.allUsers || []).find(u => u.userId === targetUserId);
+          const currentTargetSaldo = targetUserObj ? targetUserObj.totalSaldo : 0;
 
-        if (tipe === "TARIK" && nominal > currentTargetSaldo) {
-          showToast("Saldo user yang dipilih tidak mencukupi!", "error");
-          return;
+          if (tipe === "TARIK" && nominal > currentTargetSaldo) {
+            showToast("Saldo user yang dipilih tidak mencukupi!", "error");
+            return;
+          }
+          mockDB.riwayat.unshift({
+            id: "TRX-" + Math.floor(1000 + Math.random() * 9000),
+            userId: targetUserId,
+            tanggal: "Baru saja",
+            tipe: tipe,
+            nominal: nominal,
+            keterangan: keterangan || (tipe === "SETOR" ? "Setoran Tabungan" : "Penarikan Saldo")
+          });
+          document.getElementById("input-nominal").value = "";
+          document.getElementById("input-keterangan").value = "";
+          if (tipe === "SETOR") triggerConfetti();
+          showToast("Transaksi berhasil dicatat untuk user terpilih!", "success");
+          fetchData();
         }
-        mockDB.riwayat.unshift({
-          id: "TRX-" + Math.floor(1000 + Math.random() * 9000),
-          userId: targetUserId,
-          tanggal: "Baru saja",
-          tipe: tipe,
-          nominal: nominal,
-          keterangan: keterangan || (tipe === "SETOR" ? "Setoran Tabungan" : "Penarikan Saldo")
-        });
-        document.getElementById("input-nominal").value = "";
-        document.getElementById("input-keterangan").value = "";
-        if (tipe === "SETOR") triggerConfetti();
-        showToast("Transaksi berhasil dicatat untuk user terpilih!", "success");
-        fetchData();
-      }
+      );
     }
 
     function submitPengaturan(e) {
@@ -1340,51 +1424,56 @@
       btn.disabled = true;
       btn.textContent = "Memperbarui...";
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            btn.disabled = false;
-            btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Perbarui Pengaturan</span>`;
-            lucide.createIcons();
-
-            if (res.status === "success") {
-              showToast(res.message, "success");
-              document.getElementById("set-koreksi").value = "";
-              document.getElementById("set-pin").value = "";
-              fetchData();
-            } else {
-              showToast(res.message, "error");
-            }
-          })
-          .updatePengaturanAdmin({ targetUserId, namaUser, koreksiSaldo, pinBaru });
-      } else {
+      const resetBtn = () => {
         btn.disabled = false;
         btn.innerHTML = `<i data-lucide="check-circle-2" class="w-4 h-4"></i><span>Perbarui Pengaturan</span>`;
         lucide.createIcons();
+      };
 
-        const uIdx = mockDB.users.findIndex(u => u.userId === targetUserId);
-        if (uIdx !== -1 && namaUser) {
-          mockDB.users[uIdx].nama = namaUser;
-          if (targetUserId === appState.userId) {
-            appState.namaPemilik = namaUser;
+      callBackend(
+        "updatePengaturanAdmin",
+        [{ targetUserId, namaUser, koreksiSaldo, pinBaru }],
+        (res) => {
+          resetBtn();
+          if (res && res.status === "success") {
+            showToast(res.message, "success");
+            document.getElementById("set-koreksi").value = "";
+            document.getElementById("set-pin").value = "";
+            fetchData();
+          } else {
+            showToast((res && res.message) || "Gagal memperbarui pengaturan.", "error");
           }
+        },
+        (err) => {
+          resetBtn();
+          showToast("Error: " + err.message, "error");
+        },
+        () => {
+          resetBtn();
+          const uIdx = mockDB.users.findIndex(u => u.userId === targetUserId);
+          if (uIdx !== -1 && namaUser) {
+            mockDB.users[uIdx].nama = namaUser;
+            if (targetUserId === appState.userId) {
+              appState.namaPemilik = namaUser;
+            }
+          }
+          if (pinBaru) mockDB.pin = pinBaru;
+          if (koreksiSaldo !== "") {
+            mockDB.riwayat.unshift({
+              id: "ADJ-" + Math.floor(1000 + Math.random() * 9000),
+              userId: targetUserId,
+              tanggal: "Baru saja",
+              tipe: "KOREKSI",
+              nominal: Number(koreksiSaldo),
+              keterangan: "Penyesuaian Saldo oleh Admin"
+            });
+          }
+          document.getElementById("set-koreksi").value = "";
+          document.getElementById("set-pin").value = "";
+          showToast("Pengaturan user diperbarui!", "success");
+          fetchData();
         }
-        if (pinBaru) mockDB.pin = pinBaru;
-        if (koreksiSaldo !== "") {
-          mockDB.riwayat.unshift({
-            id: "ADJ-" + Math.floor(1000 + Math.random() * 9000),
-            userId: targetUserId,
-            tanggal: "Baru saja",
-            tipe: "KOREKSI",
-            nominal: Number(koreksiSaldo),
-            keterangan: "Penyesuaian Saldo oleh Admin"
-          });
-        }
-        document.getElementById("set-koreksi").value = "";
-        document.getElementById("set-pin").value = "";
-        showToast("Pengaturan user diperbarui!", "success");
-        fetchData();
-      }
+      );
     }
 
     let idToDelete = null;
@@ -1408,22 +1497,26 @@
       const targetId = idToDelete;
       closeHapusModal();
 
-      if (isGAS) {
-        google.script.run
-          .withSuccessHandler((res) => {
-            if (res.status === "success") {
-              showToast(res.message, "success");
-              fetchData();
-            } else {
-              showToast(res.message, "error");
-            }
-          })
-          .hapusTransaksi(targetId);
-      } else {
-        mockDB.riwayat = mockDB.riwayat.filter(item => item.id !== targetId);
-        showToast("Transaksi dihapus.", "success");
-        fetchData();
-      }
+      callBackend(
+        "hapusTransaksi",
+        [targetId],
+        (res) => {
+          if (res && res.status === "success") {
+            showToast(res.message, "success");
+            fetchData();
+          } else {
+            showToast((res && res.message) || "Gagal menghapus transaksi.", "error");
+          }
+        },
+        (err) => {
+          showToast("Error: " + err.message, "error");
+        },
+        () => {
+          mockDB.riwayat = mockDB.riwayat.filter(item => item.id !== targetId);
+          showToast("Transaksi dihapus.", "success");
+          fetchData();
+        }
+      );
     }
 
     function showToast(message, type = "info") {
