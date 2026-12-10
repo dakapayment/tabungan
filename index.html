@@ -492,6 +492,19 @@
   <!-- BOTTOM NAVIGATION BAR (HOME, RIWAYAT, GRAFIK, AKUN)                   -->
   <!-- ===================================================================== -->
   <nav id="bottom-nav-bar" class="hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_-5px_rgba(15,23,42,0.06)]">
+    <div class="max-w-3xl mx-auto grid grid-cols-4 h-16">
+      <button onclick="switchTab('home')" id="nav-home" class="nav-item flex flex-col items-center justify-center gap-1 py-1 text-teal-600 transition-colors">
+        <i data-lucide="home" class="w-5 h-5"></i>
+        <span class="text-[11px] font-bold">Home</span>
+      </button>
+
+      <button onclick="switchTab('riwayat')" id="nav-riwayat" class="nav-item flex flex-col items-center justify-center gap-1 py-1 text-slate-400 hover:text-slate-700 transition-colors">
+        <i data-lucide="history" class="w-5 h-5"></i>
+        <span class="text-[11px] font-semibold">Riwayat</span>
+      </button>
+
+      <button onclick="switchTab('grafik')" id="nav-grafik" class="nav-item flex flex-col items-center justify-center gap-1 py-1 text-slate-400 hover:text-slate-700 transition-colors">
+        <i data-lucide="bar-chart-2" class="w-5 h-5"></i>
         <span class="text-[11px] font-semibold">Grafik</span>
       </button>
 
@@ -499,7 +512,6 @@
         <i data-lucide="user-circle" class="w-5 h-5"></i>
         <span class="text-[11px] font-semibold">Akun</span>
       </button>
-
     </div>
   </nav>
 
